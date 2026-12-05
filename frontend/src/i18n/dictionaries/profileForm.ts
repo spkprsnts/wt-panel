@@ -172,7 +172,12 @@ export const profileForm = {
     "profileForm.webdav.pollIdleHint":
       "Потолок опроса после 10 с без трафика — экономит запросы к хранилищам с лимитами. 0 — выключить.",
     "profileForm.webdav.presetSelfhosted": "Пресет: свой WebDAV (быстрый)",
-    "profileForm.webdav.presetServer": "Пресет: внешний бэкенд (стандартный)",
+    "profileForm.webdav.presetFast": "Быстрое хранилище",
+    "profileForm.webdav.presetSlowRequests": "Медленные запросы",
+    "profileForm.webdav.presetThrottled": "Ограничена скорость загрузки",
+    "profileForm.webdav.presetOwnServer": "Свой сервер без лимитов",
+    "profileForm.webdav.presetsServerHint":
+      "Как выбрать: засеките загрузку файла 128 КБ на хранилище (curl -T). Меньше 0,5 с — быстрое; 1 с и больше, а файл покрупнее почти не дольше — медленные запросы; несколько секунд и растёт с размером — ограничена скорость загрузки. Те же настройки уходят клиенту в URI.",
     "profileForm.webdav.presetReset": "Сбросить (авто)",
     "profileForm.webdav.autoPlaceholder": "авто",
     "profileForm.webdav.tuningNote":
@@ -351,7 +356,12 @@ export const profileForm = {
     "profileForm.webdav.pollIdleHint":
       "Polling ceiling after 10 s without traffic — saves requests to rate-limited storage. 0 turns it off.",
     "profileForm.webdav.presetSelfhosted": "Preset: own WebDAV (fast)",
-    "profileForm.webdav.presetServer": "Preset: external backend (standard)",
+    "profileForm.webdav.presetFast": "Fast storage",
+    "profileForm.webdav.presetSlowRequests": "Slow requests",
+    "profileForm.webdav.presetThrottled": "Throttled uploads",
+    "profileForm.webdav.presetOwnServer": "Own server, no limits",
+    "profileForm.webdav.presetsServerHint":
+      "How to choose: time a 128 KB upload to the storage (curl -T). Under 0.5 s — fast; 1 s or more, with a bigger file taking little longer — slow requests; several seconds, growing with file size — throttled uploads. The same settings reach the client via its URI.",
     "profileForm.webdav.presetReset": "Reset (auto)",
     "profileForm.webdav.autoPlaceholder": "auto",
     "profileForm.webdav.tuningNote":

@@ -410,7 +410,7 @@ func resolvedTuningQuery(cc profileCoreConfig) url.Values {
 	if cc.PollIdle != "" {
 		pollIdle = cc.PollIdle
 	}
-	chunkSize, puts, readMin, readMax := 131071, 8, 3, 8
+	chunkSize, puts, readMin, readMax := 131071, 16, 3, 16 // webdav-tunnel v0.4.0+ defaults
 	if cc.ChunkSize != 0 {
 		chunkSize = cc.ChunkSize
 	}

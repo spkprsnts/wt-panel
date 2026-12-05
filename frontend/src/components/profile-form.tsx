@@ -274,10 +274,37 @@ const emptyWebdavTuning: WebdavTuning = {
   readMax: "",
 }
 
+// Mirrors webdav-tunnel's docs/tuning.md "Examples": server-mode presets follow its storage classes (fast / slow requests / throttled uploads / own server), on top of the v0.4.0 defaults (puts and read-max 16).
 // selfhosted leaves pollIdle empty: its auto-default is 0 on the server but 2s in the client URI, which no single explicit value reproduces.
-const WEBDAV_TUNING_PRESETS: Record<"selfhosted" | "server", WebdavTuning> = {
-  selfhosted: { pollMin: "50ms", pollMax: "200ms", pollIdle: "", coalesce: "5ms", chunkSize: "131071", puts: "8", readMin: "3", readMax: "8" },
-  server: { pollMin: "200ms", pollMax: "500ms", pollIdle: "2s", coalesce: "10ms", chunkSize: "131071", puts: "8", readMin: "3", readMax: "8" },
+type WebdavPresetKey = "selfhosted" | "fast" | "slowRequests" | "throttled" | "ownServer"
+
+const webdavServerDefaults: WebdavTuning = {
+  pollMin: "200ms",
+  pollMax: "500ms",
+  pollIdle: "2s",
+  coalesce: "10ms",
+  chunkSize: "131071",
+  puts: "16",
+  readMin: "3",
+  readMax: "16",
+}
+
+const WEBDAV_TUNING_PRESETS: Record<WebdavPresetKey, WebdavTuning> = {
+  selfhosted: { ...webdavServerDefaults, pollMin: "50ms", pollMax: "200ms", pollIdle: "", coalesce: "5ms" },
+  fast: webdavServerDefaults,
+  slowRequests: { ...webdavServerDefaults, chunkSize: "524287" },
+  throttled: { ...webdavServerDefaults, chunkSize: "65535", puts: "32", readMax: "32" },
+  ownServer: { ...webdavServerDefaults, pollMin: "50ms", pollMax: "100ms" },
+}
+
+const WEBDAV_PRESETS_BY_MODE: Record<"selfhosted" | "server", { key: WebdavPresetKey; label: TranslationKey }[]> = {
+  selfhosted: [{ key: "selfhosted", label: "profileForm.webdav.presetSelfhosted" }],
+  server: [
+    { key: "fast", label: "profileForm.webdav.presetFast" },
+    { key: "slowRequests", label: "profileForm.webdav.presetSlowRequests" },
+    { key: "throttled", label: "profileForm.webdav.presetThrottled" },
+    { key: "ownServer", label: "profileForm.webdav.presetOwnServer" },
+  ],
 }
 
 interface WebdavState {
@@ -2158,23 +2185,23 @@ export function ProfileForm({
           )}
 
           <Disclosure title={t("profileForm.advancedSettings")}>
+            {wd.connMode === "server" && (
+              <p className="text-body-small text-on-surface-variant">
+                {t("profileForm.webdav.presetsServerHint")}
+              </p>
+            )}
             <div className="flex flex-wrap gap-2">
-              <Button
-                type="button"
-                size="sm"
-                variant="outline"
-                onClick={() => setWd({ ...wd, tuning: WEBDAV_TUNING_PRESETS.selfhosted })}
-              >
-                {t("profileForm.webdav.presetSelfhosted")}
-              </Button>
-              <Button
-                type="button"
-                size="sm"
-                variant="outline"
-                onClick={() => setWd({ ...wd, tuning: WEBDAV_TUNING_PRESETS.server })}
-              >
-                {t("profileForm.webdav.presetServer")}
-              </Button>
+              {WEBDAV_PRESETS_BY_MODE[wd.connMode].map(({ key, label }) => (
+                <Button
+                  key={key}
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={() => setWd({ ...wd, tuning: WEBDAV_TUNING_PRESETS[key] })}
+                >
+                  {t(label)}
+                </Button>
+              ))}
               <Button
                 type="button"
                 size="sm"
@@ -2239,7 +2266,7 @@ export function ProfileForm({
                   type="number"
                   value={wd.tuning.puts}
                   onChange={(v) => setWd({ ...wd, tuning: { ...wd.tuning, puts: v } })}
-                  placeholder="8"
+                  placeholder="16"
                 />
               </SectionItem>
               <SectionItem position="middle">
@@ -2259,7 +2286,7 @@ export function ProfileForm({
                   type="number"
                   value={wd.tuning.readMax}
                   onChange={(v) => setWd({ ...wd, tuning: { ...wd.tuning, readMax: v } })}
-                  placeholder="8"
+                  placeholder="16"
                   supportingText={t("profileForm.webdav.tuningNote")}
                 />
               </SectionItem>
