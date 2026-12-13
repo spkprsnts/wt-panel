@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"log"
 	"net/http"
 	"os"
@@ -126,7 +127,10 @@ func (s *Server) installTurnable(c *gin.Context) {
 			kernels.TurnableAssetName(), s.cfg.TurnableBinPath)
 	}, func(version string) {
 		s.recordKernelInstall(models.CoreTurnable, version, "release", "")
-		s.restartProfilesOfType(models.CoreTurnable)
+		// Re-provisioned rather than just restarted: Turnable releases have changed the server config
+		// format and the client link encoding, so both are re-rendered by the new binary and the
+		// regenerated links saved (see Registry.RestoreType).
+		s.registry.RestoreType(context.Background(), s.db, models.CoreTurnable)
 	})
 	c.JSON(http.StatusAccepted, job)
 }

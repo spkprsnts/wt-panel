@@ -48,7 +48,11 @@ function profileSummaryBadges(profile: Profile): string[] {
   let fields: (string | null)[]
   switch (profile.CoreType) {
     case "turnable":
-      fields = [str(cfg.connection_type), str(cfg.proto), str(cfg.route_socket)]
+      fields = [
+        Array.isArray(cfg.platforms) ? cfg.platforms.join("+") : null,
+        str(cfg.cloak),
+        str(cfg.route_socket),
+      ]
       break
     case "olcrtc":
       fields = [str(cfg.provider), str(cfg.transport), socks5]

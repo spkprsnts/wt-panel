@@ -78,8 +78,26 @@ func (r *Registry) Stop(profile *models.Profile) error {
 // these processes don't survive the panel restarting, so without this every
 // profile would silently stop working after a deploy. Failures are logged, not fatal.
 func (r *Registry) RestoreAll(ctx context.Context, db *gorm.DB) {
+	r.restore(ctx, db, "")
+}
+
+// RestoreType re-provisions every enabled profile of one core type from its stored state — used
+// after installing a new kernel binary whose config format or client links may differ, where a
+// plain process restart would keep the old rendered config and the old KernelURI.
+func (r *Registry) RestoreType(ctx context.Context, db *gorm.DB, coreType models.CoreType) {
+	r.restore(ctx, db, coreType)
+}
+
+// restore runs Provisioner.Restore for every enabled profile (of coreType, unless empty). A provisioner may
+// rewrite KernelURI/CoreConfig while restoring (Turnable regenerates its client link and migrates
+// old configs); those changes are written back so clients get the current link.
+func (r *Registry) restore(ctx context.Context, db *gorm.DB, coreType models.CoreType) {
+	query := db
+	if coreType != "" {
+		query = db.Where("core_type = ?", coreType)
+	}
 	var profiles []models.Profile
-	if err := db.Find(&profiles).Error; err != nil {
+	if err := query.Find(&profiles).Error; err != nil {
 		log.Printf("restore: failed to load profiles: %v", err)
 		return
 	}
@@ -94,8 +112,18 @@ func (r *Registry) RestoreAll(ctx context.Context, db *gorm.DB) {
 			log.Printf("restore: profile %s: %v", profile.ExternalID, err)
 			continue
 		}
+		prevURI, prevConfig := profile.KernelURI, profile.CoreConfig
 		if err := prov.Restore(ctx, &profile); err != nil {
 			log.Printf("restore: profile %s (%s): %v", profile.ExternalID, profile.CoreType, err)
+			continue
+		}
+		if profile.KernelURI != prevURI || profile.CoreConfig != prevConfig {
+			err := db.Model(&models.Profile{}).Where("id = ?", profile.ID).Updates(map[string]any{
+				"kernel_uri": profile.KernelURI, "core_config": profile.CoreConfig,
+			}).Error
+			if err != nil {
+				log.Printf("restore: profile %s: save regenerated state: %v", profile.ExternalID, err)
+			}
 		}
 	}
 }

@@ -37,21 +37,12 @@ function labelFor<T extends string>(map: Record<T, string>, v: T | null): string
   return v !== null && v in map ? map[v] : v
 }
 
-// mpath carries both sockets, so a socket change keeps it; the legacy transports are per-socket (TCP needs kcp, UDP uses none).
-function transportForSocket(
-  current: TurnableState["routeTransport"],
-  socket: TurnableState["routeSocket"]
-): TurnableState["routeTransport"] {
-  if (current === "mpath") return "mpath"
-  return socket === "udp" ? "none" : "kcp"
-}
-
-// True only when the installed version is known and older than 0.7 — a manual install or an unparsable tag stays silent rather than nagging.
-function turnableTooOldForMpath(version: string | undefined): boolean {
+// Turnable 0.10 changed the server config and the client link format with no compatibility layer, so an older installed kernel can't run any profile. True only when the installed version is known and older — a manual install or an unparsable tag stays silent rather than nagging.
+function turnableTooOld(version: string | undefined): boolean {
   const m = version?.match(/^v?(\d+)\.(\d+)/)
   if (!m) return false
   const [major, minor] = [Number(m[1]), Number(m[2])]
-  return major === 0 && minor < 7
+  return major === 0 && minor < 10
 }
 
 // Turnable/FreeTurn traffic is trivially fingerprinted without the Xray overlay, so new profiles default it on; olcRTC/WebDAV are SOCKS5-native and default to off.
@@ -101,41 +92,41 @@ function VkCallHint() {
   )
 }
 
+// Platform IDs in order of preference — the client tries the first one first and falls back to the next.
+type TurnablePlatforms = "vkteams" | "vk" | "vkteams,vk" | "vk,vkteams"
+
 interface TurnableState {
-  connectionType: "relay" | "direct"
-  platformId: string
-  callId: string
+  platforms: TurnablePlatforms
+  peers: string
+  cloak: "srtp" | "mask" | "none"
+  // Session recovery window (Go duration, e.g. "1m"); empty = upstream default.
+  grace: string
   pubKey: string
   privKey: string
-  proto: "srtp" | "dtls" | "none"
-  encryption: "handshake" | "full"
   port: string
   routeHost: string
   routePort: string
   routeSocket: "udp" | "tcp"
-  // mpath (Turnable 0.7+) works for both sockets; none/kcp are the legacy per-socket transports.
-  routeTransport: "none" | "kcp" | "mpath"
-  // mpath only: false sends mask=off, keeping the real outer DTLS/SRTP encryption instead of masking.
-  mask: boolean
-  peers: string
 }
 
 const initialTurnable: TurnableState = {
-  connectionType: "relay",
-  platformId: "vk.com",
-  callId: "",
+  // The only platform that works without any client-side setup — VK needs an account logged in on every client.
+  platforms: "vkteams",
+  peers: "10",
+  cloak: "srtp",
+  grace: "",
   pubKey: "",
   privKey: "",
-  proto: "srtp",
-  encryption: "handshake",
   port: "",
   routeHost: "127.0.0.1",
   routePort: "",
   routeSocket: "udp",
-  // Upstream's own default and recommendation since 0.7 (WireTurn embeds 0.7 too); needs a 0.7+ server binary — see turnableTooOldForMpath.
-  routeTransport: "mpath",
-  mask: true,
-  peers: "10",
+}
+
+function parseTurnablePlatforms(v: unknown): TurnablePlatforms {
+  const joined = Array.isArray(v) ? v.filter((x): x is string => typeof x === "string").join(",") : ""
+  const known: TurnablePlatforms[] = ["vkteams", "vk", "vkteams,vk", "vk,vkteams"]
+  return known.includes(joined as TurnablePlatforms) ? (joined as TurnablePlatforms) : initialTurnable.platforms
 }
 
 interface OlcrtcState {
@@ -356,20 +347,17 @@ function parseCoreConfig(
   if (coreType === "turnable") {
     return {
       tn: {
-        connectionType: (str(cfg.connection_type, initialTurnable.connectionType) as TurnableState["connectionType"]),
-        platformId: str(cfg.platform_id, initialTurnable.platformId),
-        callId: str(cfg.call_id, initialTurnable.callId),
+        // Profiles saved for Turnable < 0.10 have no platforms/cloak yet — the backend migrates them the same way on its next restore.
+        platforms: parseTurnablePlatforms(cfg.platforms),
+        peers: num(cfg.peers, initialTurnable.peers),
+        cloak: (str(cfg.cloak, cfg.proto === "none" ? "none" : initialTurnable.cloak) as TurnableState["cloak"]),
+        grace: str(cfg.grace, initialTurnable.grace),
         pubKey: str(cfg.pub_key, initialTurnable.pubKey),
         privKey: str(cfg.priv_key, initialTurnable.privKey),
-        proto: (str(cfg.proto, initialTurnable.proto) as TurnableState["proto"]),
-        encryption: (str(cfg.encryption, initialTurnable.encryption) as TurnableState["encryption"]),
         port: num(cfg.port, initialTurnable.port),
         routeHost: str(cfg.route_addr, initialTurnable.routeHost),
         routePort: num(cfg.route_port, initialTurnable.routePort),
         routeSocket: (str(cfg.route_socket, initialTurnable.routeSocket) as TurnableState["routeSocket"]),
-        routeTransport: (str(cfg.route_transport, initialTurnable.routeTransport) as TurnableState["routeTransport"]),
-        mask: cfg.mask !== "off",
-        peers: num(cfg.peers, initialTurnable.peers),
       },
       oc: initialOlcrtc,
       ft: initialFreeturn,
@@ -492,20 +480,16 @@ function buildCoreConfig(
 ): unknown {
   if (coreType === "turnable") {
     return {
-      connection_type: tn.connectionType,
-      platform_id: tn.platformId,
-      call_id: tn.callId,
+      platforms: tn.platforms.split(","),
+      peers: Number(tn.peers) || 10,
+      cloak: tn.cloak,
+      ...(tn.grace.trim() && { grace: tn.grace.trim() }),
       pub_key: tn.pubKey,
       priv_key: tn.privKey,
-      proto: tn.proto,
-      encryption: tn.encryption,
       ...(Number(tn.port) > 0 && { port: Number(tn.port) }),
       route_addr: tn.routeHost,
       route_port: Number(tn.routePort),
       route_socket: tn.routeSocket,
-      route_transport: tn.routeTransport,
-      ...(tn.routeTransport === "mpath" && !tn.mask && { mask: "off" }),
-      peers: Number(tn.peers) || 10,
     }
   }
   if (coreType === "olcrtc") {
@@ -689,23 +673,16 @@ export function ProfileForm({
 }) {
   const t = useT()
   // Value→label maps for every enum-valued Select field below — see labelFor.
-  const connectionTypeLabels: Record<TurnableState["connectionType"], string> = {
-    relay: t("profileForm.turnable.connectionTypeRelay"),
-    direct: t("profileForm.turnable.connectionTypeDirect"),
+  const turnablePlatformLabels: Record<TurnablePlatforms, string> = {
+    vkteams: t("profileForm.turnable.platformVkTeams"),
+    vk: t("profileForm.turnable.platformVk"),
+    "vkteams,vk": t("profileForm.turnable.platformVkTeamsThenVk"),
+    "vk,vkteams": t("profileForm.turnable.platformVkThenVkTeams"),
   }
-  const protoLabels: Record<TurnableState["proto"], string> = {
-    srtp: t("profileForm.turnable.protoSrtp"),
-    dtls: "DTLS",
-    none: t("profileForm.turnable.protoNone"),
-  }
-  const routeTransportLabels: Record<TurnableState["routeTransport"], string> = {
-    mpath: t("profileForm.turnable.transportMpath"),
-    none: t("profileForm.turnable.transportNoneUdp"),
-    kcp: t("profileForm.turnable.transportKcpTcp"),
-  }
-  const encryptionLabels: Record<TurnableState["encryption"], string> = {
-    handshake: t("profileForm.turnable.encryptionHandshake"),
-    full: t("profileForm.turnable.encryptionFull"),
+  const cloakLabels: Record<TurnableState["cloak"], string> = {
+    srtp: t("profileForm.turnable.cloakSrtp"),
+    mask: t("profileForm.turnable.cloakMask"),
+    none: t("profileForm.turnable.cloakNone"),
   }
   const obfProfileLabels: Record<FreeturnState["obfProfile"], string> = {
     rtpopus: t("profileForm.freeturn.obfProfileRecommended"),
@@ -809,7 +786,7 @@ export function ProfileForm({
     setXrayInboundId(id)
     const inbound = inbounds.find((i) => String(i.ID) === id)
     if (!inbound) return
-    // Points the kernel's forwarding target at the inbound's local port; Turnable's route socket/transport (inferRouteSocket) and FreeTurn's tunnel mode must also match how the inbound listens.
+    // Points the kernel's forwarding target at the inbound's local port; Turnable's route socket (inferRouteSocket) and FreeTurn's tunnel mode must also match how the inbound listens.
     if (coreType === "turnable") {
       const routeSocket = inferRouteSocket(inbound)
       setTn((s) => ({
@@ -817,7 +794,6 @@ export function ProfileForm({
         routeHost: "127.0.0.1",
         routePort: String(inbound.Port),
         routeSocket,
-        routeTransport: transportForSocket(s.routeTransport, routeSocket),
       }))
     } else if (coreType === "freeturn") {
       setFt((s) => ({
@@ -1104,54 +1080,49 @@ export function ProfileForm({
           <SectionGroup>
             <SectionItem position="top">
               <div className="flex w-full flex-col gap-1">
-                <label className="text-title-medium text-on-surface">{t("profileForm.turnable.connectionType")}</label>
+                <label className="text-title-medium text-on-surface">{t("profileForm.turnable.platform")}</label>
                 <Select
-                  value={tn.connectionType}
-                  onValueChange={(v) => setTn({ ...tn, connectionType: v as TurnableState["connectionType"] })}
+                  value={tn.platforms}
+                  onValueChange={(v) => setTn({ ...tn, platforms: v as TurnablePlatforms })}
                 >
                   <SelectTrigger className="w-full">
-                    <SelectValue>
-                      {(v: TurnableState["connectionType"] | null) => labelFor(connectionTypeLabels, v)}
-                    </SelectValue>
+                    <SelectValue>{(v: TurnablePlatforms | null) => labelFor(turnablePlatformLabels, v)}</SelectValue>
                   </SelectTrigger>
                   <SelectContent>
-                    {Object.entries(connectionTypeLabels).map(([value, label]) => (
+                    {Object.entries(turnablePlatformLabels).map(([value, label]) => (
                       <SelectItem key={value} value={value}>
                         {label}
                       </SelectItem>
                     ))}
                   </SelectContent>
                 </Select>
+                <p className="text-body-small text-on-surface-variant">{t("profileForm.turnable.platformHint")}</p>
+                {tn.platforms.split(",").includes("vk") && (
+                  <p className="text-body-small text-on-surface-variant">{t("profileForm.turnable.platformVkNote")}</p>
+                )}
+                {turnableTooOld(turnableVersion) && (
+                  <p className="text-body-small text-error">
+                    {t("profileForm.turnable.oldKernelPrefix")} {turnableVersion}. {t("profileForm.turnable.oldKernelSuffix")}
+                  </p>
+                )}
               </div>
             </SectionItem>
             <SectionItem position="middle">
               <div className="flex w-full flex-col gap-1">
-                <label className="text-title-medium text-on-surface">{t("profileForm.turnable.protocol")}</label>
-                <Select value={tn.proto} onValueChange={(v) => setTn({ ...tn, proto: v as TurnableState["proto"] })}>
+                <label className="text-title-medium text-on-surface">{t("profileForm.turnable.cloakLabel")}</label>
+                <Select value={tn.cloak} onValueChange={(v) => setTn({ ...tn, cloak: v as TurnableState["cloak"] })}>
                   <SelectTrigger className="w-full">
-                    <SelectValue>{(v: TurnableState["proto"] | null) => labelFor(protoLabels, v)}</SelectValue>
+                    <SelectValue>{(v: TurnableState["cloak"] | null) => labelFor(cloakLabels, v)}</SelectValue>
                   </SelectTrigger>
                   <SelectContent>
-                    {Object.entries(protoLabels).map(([value, label]) => (
+                    {Object.entries(cloakLabels).map(([value, label]) => (
                       <SelectItem key={value} value={value}>
                         {label}
                       </SelectItem>
                     ))}
                   </SelectContent>
                 </Select>
-              </div>
-            </SectionItem>
-            <SectionItem position="middle">
-              <div className="flex w-full flex-col gap-1">
-                <label className="text-title-medium text-on-surface">{t("profileForm.turnable.platform")}</label>
-                <Select value={tn.platformId} onValueChange={(v) => setTn({ ...tn, platformId: v ?? "" })}>
-                  <SelectTrigger className="w-full">
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="vk.com">vk.com</SelectItem>
-                  </SelectContent>
-                </Select>
+                <p className="text-body-small text-on-surface-variant">{t("profileForm.turnable.cloakHint")}</p>
               </div>
             </SectionItem>
             <SectionItem position="middle">
@@ -1162,9 +1133,10 @@ export function ProfileForm({
                 min={1}
                 value={tn.peers}
                 onChange={(v) => setTn({ ...tn, peers: v })}
+                supportingText={t("profileForm.turnable.peersHint")}
               />
             </SectionItem>
-            <SectionItem position="middle">
+            <SectionItem position="bottom">
               <TextFieldRow
                 id="tn-listen-port"
                 label={t("profileForm.listenPortLabel")}
@@ -1173,21 +1145,6 @@ export function ProfileForm({
                 onChange={(v) => setTn({ ...tn, port: v })}
                 placeholder={t("profileForm.listenPortPlaceholder")}
               />
-            </SectionItem>
-            <SectionItem position="bottom">
-              <div className="flex w-full flex-col gap-1">
-                <label htmlFor="call-id" className="text-title-medium text-on-surface">{t("profileForm.turnable.callIdLabel")}</label>
-                <Combobox
-                  id="call-id"
-                  options={vkRoomOptions}
-                  value={tn.callId}
-                  onChange={(v) => setTn({ ...tn, callId: v })}
-                  placeholder={t("profileForm.callIdComboPlaceholder")}
-                  required
-                  noMatchesText={t("common.noMatches")}
-                />
-                <VkCallHint />
-              </div>
             </SectionItem>
           </SectionGroup>
 
@@ -1213,15 +1170,12 @@ export function ProfileForm({
                 placeholder="51820"
               />
             </SectionItem>
-            <SectionItem position="middle">
+            <SectionItem position="bottom">
               <div className="flex w-full flex-col gap-1">
                 <label className="text-title-medium text-on-surface">{t("profileForm.turnable.socketType")}</label>
                 <Select
                   value={tn.routeSocket}
-                  onValueChange={(v) => {
-                    const routeSocket = v as TurnableState["routeSocket"]
-                    setTn({ ...tn, routeSocket, routeTransport: transportForSocket(tn.routeTransport, routeSocket) })
-                  }}
+                  onValueChange={(v) => setTn({ ...tn, routeSocket: v as TurnableState["routeSocket"] })}
                 >
                   <SelectTrigger className="w-full">
                     <SelectValue>{(v: string | null) => v?.toUpperCase()}</SelectValue>
@@ -1233,78 +1187,10 @@ export function ProfileForm({
                 </Select>
               </div>
             </SectionItem>
-            <SectionItem position={tn.routeTransport === "mpath" ? "middle" : "bottom"}>
-              <div className="flex w-full flex-col gap-1">
-                <label className="text-title-medium text-on-surface">{t("profileForm.turnable.routeTransportLabel")}</label>
-                <Select
-                  value={tn.routeTransport}
-                  onValueChange={(v) => setTn({ ...tn, routeTransport: v as TurnableState["routeTransport"] })}
-                >
-                  <SelectTrigger className="w-full">
-                    <SelectValue>
-                      {(v: TurnableState["routeTransport"] | null) => labelFor(routeTransportLabels, v)}
-                    </SelectValue>
-                  </SelectTrigger>
-                  <SelectContent>
-                    {Object.entries(routeTransportLabels).map(([value, label]) => (
-                      <SelectItem key={value} value={value}>
-                        {label}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-                {tn.routeTransport === "mpath" && (
-                  <p className="text-body-small text-on-surface-variant">{t("profileForm.turnable.transportMpathNote")}</p>
-                )}
-                {tn.routeTransport === "mpath" && turnableTooOldForMpath(turnableVersion) && (
-                  <p className="text-body-small text-error">
-                    {t("profileForm.turnable.mpathOldKernelPrefix")} {turnableVersion}. {t("profileForm.turnable.mpathOldKernelSuffix")}
-                  </p>
-                )}
-              </div>
-            </SectionItem>
-            {tn.routeTransport === "mpath" && (
-              <SectionItem
-                position="bottom"
-                role="switch"
-                aria-checked={tn.mask}
-                onClick={() => setTn({ ...tn, mask: !tn.mask })}
-              >
-                <SwitchRow
-                  label={t("profileForm.turnable.maskLabel")}
-                  checked={tn.mask}
-                  onCheckedChange={(v) => setTn({ ...tn, mask: v })}
-                  supportingText={t("profileForm.turnable.maskHint")}
-                />
-              </SectionItem>
-            )}
           </SectionGroup>
 
           <SectionGroup>
             <SectionItem position="top">
-              <div className="flex w-full flex-col gap-1">
-                <label className="text-title-medium text-on-surface">{t("profileForm.turnable.encryptionLabel")}</label>
-                <Select
-                  value={tn.encryption}
-                  onValueChange={(v) => setTn({ ...tn, encryption: v as TurnableState["encryption"] })}
-                >
-                  <SelectTrigger className="w-full">
-                    <SelectValue>{(v: TurnableState["encryption"] | null) => labelFor(encryptionLabels, v)}</SelectValue>
-                  </SelectTrigger>
-                  <SelectContent>
-                    {Object.entries(encryptionLabels).map(([value, label]) => (
-                      <SelectItem key={value} value={value}>
-                        {label}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-                {tn.routeTransport === "mpath" && (
-                  <p className="text-body-small text-on-surface-variant">{t("profileForm.turnable.encryptionMpathNote")}</p>
-                )}
-              </div>
-            </SectionItem>
-            <SectionItem position="middle">
               <KeyField
                 id="pub-key"
                 label={t("profileForm.turnable.pubKeyLabel")}
@@ -1330,6 +1216,21 @@ export function ProfileForm({
               />
             </SectionItem>
           </SectionGroup>
+
+          <Disclosure title={t("profileForm.advancedSettings")}>
+            <SectionGroup>
+              <SectionItem position="single">
+                <TextFieldRow
+                  id="tn-grace"
+                  label={t("profileForm.turnable.graceLabel")}
+                  value={tn.grace}
+                  onChange={(v) => setTn({ ...tn, grace: v })}
+                  placeholder="1m"
+                  supportingText={t("profileForm.turnable.graceHint")}
+                />
+              </SectionItem>
+            </SectionGroup>
+          </Disclosure>
         </>
       )}
 
